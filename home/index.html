@@ -94,6 +94,36 @@
             margin: 0 0 20px 0;
         }
 
+        .search-input {
+            width: 100%;
+            padding: 12px 16px;
+            font-size: 1em;
+            border: 2px solid #dfe3f0;
+            border-radius: 8px;
+            outline: none;
+            transition: border-color 0.2s ease;
+        }
+
+        .search-input:focus {
+            border-color: #667eea;
+        }
+
+        .search-hint {
+            margin-top: 8px;
+            font-size: 0.85em;
+            color: #95a5a6;
+        }
+
+        .no-results {
+            grid-column: 1 / -1;
+            text-align: center;
+            padding: 40px 20px;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 15px;
+            color: #7f8c8d;
+            font-size: 1.1em;
+        }
+
         .novels-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
@@ -324,72 +354,112 @@
 
     <script>
         const API_URL = 'https://webnovelscraper.vercel.app/novel/royalroad/latest';
+        const PER_PAGE = 20;
+        // The API only serves the pages in its Royal Road snapshot (currently 3) and
+        // returns 404 past the last one, so load them all up front and then page
+        // through and search them here
+        const MAX_PAGES = 10;
+        let allNovels = [];
         let currentPage = 1;
-        let totalPages = 1;
+        let query = '';
 
-        async function fetchNovels(page = 1) {
+        // Returns the novels on one API page, or null past the last page
+        async function fetchPage(page) {
+            const response = await fetch(`${API_URL}?page=${page}`);
+            if (response.status === 404) return null;
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+            const data = await response.json();
+            if (!data.success || !Array.isArray(data.data)) {
+                throw new Error('Invalid data format');
+            }
+            return data.data;
+        }
+
+        async function loadNovels() {
             try {
-                // Show loading state
-                const contentDiv = document.getElementById('content');
-                contentDiv.innerHTML = `
-                    <div class="loading">
-                        <div class="spinner"></div>
-                        <p>Loading latest chapters...</p>
-                    </div>
-                `;
+                const firstPage = await fetchPage(1);
+                if (!firstPage) throw new Error('No novels found.');
+                addNovels(firstPage);
+                showList();
 
-                const response = await fetch(`${API_URL}?page=${page}`);
-                
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                
-                const data = await response.json();
-                
-                if (data.success && data.data) {
-                    // Ensure currentPage is set as a number before displaying
-                    currentPage = Number(data.page) || Number(page) || 1;
-                    // Assuming there are multiple pages, adjust based on API response if it provides total
-                    displayNovels(data.data);
-                    
-                    // Scroll to top when page changes
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                } else {
-                    throw new Error('Invalid data format');
+                for (let page = 2; page <= MAX_PAGES; page++) {
+                    const novels = await fetchPage(page);
+                    if (!novels) break;
+                    addNovels(novels);
+                    render();
                 }
             } catch (error) {
                 console.error('Error fetching novels:', error);
-                displayError(error.message);
+                // Keep showing the pages that did load
+                if (allNovels.length === 0) displayError(error.message);
             }
         }
 
-        function displayNovels(novels) {
-            const contentDiv = document.getElementById('content');
-            
-            const html = `
+        // Snapshot pages are scraped at slightly different times, so a novel can
+        // appear on two of them
+        function addNovels(novels) {
+            const seen = new Set(allNovels.map(novel => novel.id));
+            allNovels = allNovels.concat(novels.filter(novel => !seen.has(novel.id)));
+        }
+
+        function showList() {
+            document.getElementById('content').innerHTML = `
                 <div class="section-header">
-                    <h2 class="section-title">Updates from Royal Road</h2>
+                    <h2 class="section-title" id="section-title"></h2>
+                    <input type="search" id="search" class="search-input" placeholder="Search by title or tag..." aria-label="Search novels">
+                    <p class="search-hint">Searches the latest updates listed here.</p>
                 </div>
-                <div class="novels-grid">
-                    ${novels.map(novel => createNovelCard(novel)).join('')}
-                </div>
-                <div class="pagination">
-                    <button onclick="goToPage(${currentPage - 1})" ${currentPage === 1 ? 'disabled' : ''}>
-                        ← Previous
-                    </button>
-                    <span class="page-info">Page ${currentPage}</span>
-                    <button onclick="goToPage(${currentPage + 1})" ${novels.length < 20 ? 'disabled' : ''}>
-                        Next →
-                    </button>
-                </div>
+                <div class="novels-grid" id="novels-grid"></div>
+                <div class="pagination" id="pagination"></div>
             `;
-            
-            contentDiv.innerHTML = html;
+            document.getElementById('search').addEventListener('input', event => {
+                query = event.target.value.trim().toLowerCase();
+                currentPage = 1;
+                render();
+            });
+            render();
+        }
+
+        function filteredNovels() {
+            if (!query) return allNovels;
+            return allNovels.filter(novel =>
+                String(novel.title ?? '').toLowerCase().includes(query) ||
+                (novel.tags || []).some(tag => String(tag).toLowerCase().includes(query))
+            );
+        }
+
+        function render() {
+            const novels = filteredNovels();
+            const totalPages = Math.max(1, Math.ceil(novels.length / PER_PAGE));
+            currentPage = Math.min(currentPage, totalPages);
+            const pageNovels = novels.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+
+            document.getElementById('section-title').textContent =
+                `${allNovels.length} latest novels from Royal Road`;
+
+            document.getElementById('novels-grid').innerHTML = pageNovels.length
+                ? pageNovels.map(novel => createNovelCard(novel)).join('')
+                : `<div class="no-results">No novels match "${escapeHtml(query)}".</div>`;
+
+            document.getElementById('pagination').innerHTML = `
+                <button onclick="goToPage(${currentPage - 1})" ${currentPage === 1 ? 'disabled' : ''}>
+                    ← Previous
+                </button>
+                <span class="page-info">Page ${currentPage} of ${totalPages}</span>
+                <button onclick="goToPage(${currentPage + 1})" ${currentPage >= totalPages ? 'disabled' : ''}>
+                    Next →
+                </button>
+            `;
         }
 
         function goToPage(page) {
             if (page < 1) return;
-            fetchNovels(page);
+            currentPage = page;
+            render();
+            // Scroll to top when page changes
+            window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
         // Novel and chapter titles are written by Royal Road authors, so escape everything
@@ -437,8 +507,7 @@
         }
 
         // Fetch novels when page loads
-        // (wrapped so the event object isn't passed as the page number)
-        document.addEventListener('DOMContentLoaded', () => fetchNovels(1));
+        document.addEventListener('DOMContentLoaded', loadNovels);
     </script>
 </body>
 </html>
